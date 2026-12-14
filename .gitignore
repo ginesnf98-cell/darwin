@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Datos y estado de la simulación (se generan al ejecutar)
+memory/
+data/cache/
+*.duckdb
+*.log

@@ -1,0 +1,11 @@
+anthropic>=0.40
+yfinance>=0.2.40
+pandas>=2.0
+numpy>=1.26
+requests>=2.31
+python-dotenv>=1.0
+duckdb>=1.0
+gdeltdoc>=1.5
+pytest>=8.0
+# Opcional en Windows con proxy o antivirus que intercepta TLS:
+# truststore>=0.9
