@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="docs/portada.gif" width="100%" alt="Darwin en pixel art: ocho agentes operan sobre un gráfico de bolsa; cada trimestre el juez elimina a los dos peores y los dos mejores se cruzan y nacen hijos con la mezcla de sus colores">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/agentes-8-ffcd38?style=for-the-badge&labelColor=10102a" alt="8 agentes">
+  <img src="https://img.shields.io/badge/backtest-2015%E2%80%932025-3df29b?style=for-the-badge&labelColor=10102a" alt="backtest 2015–2025">
+  <img src="https://img.shields.io/badge/ADN-prompt-c77dff?style=for-the-badge&labelColor=10102a" alt="ADN = prompt">
+  <img src="https://img.shields.io/badge/dinero-ficticio-ff4f6d?style=for-the-badge&labelColor=10102a" alt="dinero ficticio">
+</p>
+
 # Darwin
 
 **Evolución de agentes inversores con LLM.** Ocho agentes con Claude reciben cada día datos reales del mercado y deciden qué comprar o vender. Cada trimestre un juez los puntúa, los peores se eliminan, los mejores se cruzan y de ahí nacen agentes nuevos. Es un backtest de 2015 a 2025 con dinero ficticio y precios reales.

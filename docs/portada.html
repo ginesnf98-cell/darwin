@@ -1,0 +1,143 @@
+<!-- Portada animada de Darwin en pixel art. Ábrela con un servidor local (python -m http.server) y llama a dibujar(n) para cada fotograma n de 0 a TOTAL-1; ?esc=4 da 1280x640. -->
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face{font-family:"PS2P";src:url(press-start-2p-latin-400-normal.woff2) format("woff2")}
+html,body{margin:0;background:#000}
+canvas{display:block}
+</style></head>
+<body>
+<canvas id="v" width="960" height="480"></canvas>
+<script>
+// Pantalla de demostración de recreativa para Darwin: 8 agentes operan sobre un gráfico,
+// cada trimestre el juez elimina a los 2 peores y los 2 mejores se cruzan (el hijo hereda la mezcla de colores).
+const W = 320, H = 160, ESC = +(new URLSearchParams(location.search).get('esc') || 3);
+document.getElementById('v').width = W * ESC; document.getElementById('v').height = H * ESC;
+const bajo = document.createElement('canvas'); bajo.width = W; bajo.height = H;
+const g = bajo.getContext('2d'), v = document.getElementById('v').getContext('2d');
+g.imageSmoothingEnabled = false; v.imageSmoothingEnabled = false;
+const LINEA = ESC; // una línea de barrido por píxel lógico
+const C = {fondo:'#10102a', reja:'#1b1b44', titulo:'#ffcd38', sombra:'#e8436a', texto:'#e9e9ff', tenue:'#7d7dc4',
+  verde:'#3df29b', rojo:'#ff4f6d', pies:'#0a0a1f', blanco:'#ffffff'};
+const PALETA = ['#ff6b6b','#ffd93d','#6bcb77','#4d96ff','#c77dff','#ff9f45','#3ddbd9','#f15bb5'];
+const SPRITE = ['..111111..','.11111111.','1111111111','1122112211','1123112311','1111111111','1111111111','.11111111.','.4.4..4.4.'];
+const Q = 48, TRIMESTRES = 3, TOTAL = Q * TRIMESTRES;
+const FECHAS = ['2015 T1','2015 T2','2015 T3','2015 T4'];
+
+let semilla = 7;
+const azar = () => (semilla = (semilla * 16807) % 2147483647) / 2147483647;
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+// Cruce de colores en HSL: el hijo hereda el tono medio de sus padres con una pequeña mutación
+const aHsl = c => { let [r, g2, b] = hex(c).map(x => x / 255); const mx = Math.max(r, g2, b), mn = Math.min(r, g2, b), l = (mx + mn) / 2, d = mx - mn;
+  let h = 0, s2 = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  if (d) h = mx === r ? ((g2 - b) / d) % 6 : mx === g2 ? (b - r) / d + 2 : (r - g2) / d + 4;
+  return [(h * 60 + 360) % 360, s2, l]; };
+const mezcla = (a, b) => { const [h1, s1, l1] = aHsl(a), [h2, s2, l2] = aHsl(b);
+  let dh = ((h2 - h1 + 540) % 360) - 180; const h = (h1 + dh / 2 + (azar() - .5) * 50 + 360) % 360;
+  return aHex(h, Math.max(s1, s2, .7), Math.min(.68, Math.max(.55, (l1 + l2) / 2))); };
+function aHex(h, s2, l) { const k = n => (n + h / 30) % 12, a = s2 * Math.min(l, 1 - l);
+  const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+  return '#' + [f(0), f(8), f(4)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+
+// Precalcular toda la simulación para que cada fotograma sea determinista
+const velas = []; let precio = 60;
+for (let i = 0; i < 140; i++) { const ab = precio; precio = Math.max(22, Math.min(98, precio + (azar() - .5) * 11 + Math.sin(i / 9) * 2.6));
+  velas.push({ab, ci: precio, al: Math.max(ab, precio) + azar() * 4, ba: Math.min(ab, precio) - azar() * 4}); }
+const estados = []; // por trimestre: agentes al inicio
+let pobl = PALETA.map((color, i) => ({color, nota: .3 + azar() * .4, id: i}));
+const eventos = [];
+for (let t = 0; t < TRIMESTRES; t++) {
+  const inicio = pobl.map(a => ({...a}));
+  const caminos = inicio.map(() => { let n = 0, r = []; for (let f = 0; f < Q; f++) { n += (azar() - .5) * .05; r.push(n); } return r; });
+  const finales = inicio.map((a, i) => Math.max(.05, Math.min(.98, a.nota + caminos[i][29])));
+  const orden = finales.map((n, i) => [n, i]).sort((a, b) => a[0] - b[0]);
+  const peores = [orden[0][1], orden[1][1]], mejores = [orden[7][1], orden[6][1]];
+  const hijos = peores.map(() => mezcla(inicio[mejores[0]].color, inicio[mejores[1]].color));
+  eventos.push({inicio, caminos, finales, peores, mejores, hijos});
+  pobl = inicio.map((a, i) => peores.includes(i) ? {color: hijos[peores.indexOf(i)], nota: .45, id: i} : {...a, nota: finales[i]});
+}
+
+function texto(s, x, y, color, tam = 8, sombra) {
+  g.font = `${tam}px PS2P`; g.textBaseline = 'top';
+  if (sombra) { g.fillStyle = sombra; g.fillText(s, x + 1, y + 1); }
+  g.fillStyle = color; g.fillText(s, x, y);
+}
+const P = 2; // cada píxel del sprite son 2x2 píxeles de pantalla
+function bicho(x, y, color) {
+  SPRITE.forEach((fila, j) => [...fila].forEach((c, i) => {
+    if (c === '.') return;
+    g.fillStyle = c === '1' ? color : c === '2' ? C.blanco : C.pies;
+    g.fillRect(x + i * P, y + j * P, P, P);
+  }));
+}
+function corona(x, y) { g.fillStyle = C.titulo; [[0,2],[1,1],[2,2],[3,0],[4,2],[5,1],[6,2]].forEach(([i, j]) => g.fillRect(x + i * P, y + j * P, P, (3 - j) * P)); }
+
+function dibujar(f) {
+  const t = Math.floor(f / Q), k = f % Q, ev = eventos[t];
+  g.fillStyle = C.fondo; g.fillRect(0, 0, W, H);
+  // rejilla de fondo
+  g.fillStyle = C.reja; for (let x = 0; x < W; x += 16) g.fillRect(x, 40, 1, 112); for (let y = 40; y < 152; y += 16) g.fillRect(0, y, W, 1);
+  // cabecera
+  texto('DARWIN', 10, 9, C.titulo, 16, C.sombra);
+  texto('AGENTES INVERSORES QUE EVOLUCIONAN', 10, 29, C.tenue, 8);
+  texto('GEN ' + String(t).padStart(2, '0'), 254, 9, C.texto);
+  texto(FECHAS[t], 254, 19, C.tenue);
+  // gráfico de velas que avanza
+  const primera = Math.floor(f / 4), off = f % 4;
+  for (let i = 0; i < 82; i++) {
+    const vl = velas[(primera + i) % velas.length], x = i * 4 - off; if (x < -3) continue;
+    const y = p => 148 - (p - 20) * .6;
+    const col = vl.ci >= vl.ab ? C.verde : C.rojo;
+    g.fillStyle = col; g.fillRect(x + 1, Math.round(y(vl.al)), 1, Math.max(1, Math.round(y(vl.ba) - y(vl.al))));
+    const a = Math.round(y(Math.max(vl.ab, vl.ci))), b = Math.round(y(Math.min(vl.ab, vl.ci)));
+    g.fillRect(x, a, 3, Math.max(1, b - a));
+  }
+  g.fillStyle = C.fondo; g.fillRect(2, 140, 30, 13);
+  texto('SPY', 6, 143, C.tenue);
+  // fase
+  const fase = k < 30 ? 'OPERANDO' : k < 36 ? 'EL JUEZ PUNTUA' : k < 42 ? 'ELIMINADOS' : 'CRUCE: NACEN HIJOS';
+  g.fillStyle = C.fondo; g.fillRect(W - 10 - fase.length * 8, 140, fase.length * 8 + 8, 13);
+  texto(fase, W - 6 - fase.length * 8, 143, k < 30 ? C.tenue : C.titulo);
+  // agentes
+  for (let i = 0; i < 8; i++) {
+    const cx = 2 + i * 40, base = 60;
+    const muerto = ev.peores.includes(i), mejor = ev.mejores.includes(i);
+    const nota = k < 30 ? Math.max(.05, Math.min(.98, ev.inicio[i].nota + ev.caminos[i][k])) : ev.finales[i];
+    const salto = k < 30 ? Math.round(Math.abs(Math.sin((f + i * 5) / 3)) * 1.4) * 2 : 0;
+    let color = ev.inicio[i].color;
+    if (k >= 42 && muerto) { // nace el hijo en el hueco
+      const h = ev.hijos[ev.peores.indexOf(i)], c = k - 42;
+      if (c % 2 === 0 || c > 3) bicho(cx + 10, base - Math.max(0, 4 - c) * 2, h);
+      if (c < 5) { g.fillStyle = C.titulo; [[4,-6],[32,-3],[2,10],[34,12],[19,-10],[10,20],[28,19]].forEach(([dx, dy]) => g.fillRect(cx + dx + (c % 2) * 2, base + dy, 2, 2)); }
+      color = h;
+    } else if (k >= 36 && muerto) { // se deshace en píxeles
+      const c = k - 36;
+      SPRITE.forEach((fila, j) => [...fila].forEach((ch, ii) => { if (ch === '.') return;
+        if (((ii * 7 + j * 3) % 6) < 6 - c) { g.fillStyle = ch === '1' ? color : C.pies; g.fillRect(cx + 10 + ii * P + c * ((ii % 3) - 1), base + j * P + c * c * ((ii + j) % 3 + 1) / 2, P, P); } }));
+    } else {
+      const parpadeo = k >= 30 && k < 36 && muerto && k % 2 === 0;
+      bicho(cx + 10, base - salto, parpadeo ? C.rojo : color);
+    }
+    if (k >= 30 && mejor && !(k >= 42 && muerto)) corona(cx + 13, base - 8);
+    // barra de nota
+    const nuevo = k >= 42 && muerto;
+    g.fillStyle = '#26265a'; g.fillRect(cx + 6, base + 22, 28, 3);
+    g.fillStyle = nuevo ? C.tenue : (k >= 30 && muerto ? C.rojo : mejor && k >= 30 ? C.titulo : C.verde);
+    g.fillRect(cx + 6, base + 22, Math.max(1, Math.round((nuevo ? .45 : nota) * 28)), 3);
+  }
+  // hilo del cruce entre los dos mejores
+  if (k >= 40) {
+    const [a, b] = ev.mejores.map(i => 2 + i * 40 + 20);
+    const izq = Math.min(a, b), der = Math.max(a, b);
+    g.fillStyle = C.titulo;
+    for (let x = izq; x <= der; x += 3) g.fillRect(x, 49 - Math.round(Math.sin((x - izq) / (der - izq) * Math.PI) * 6), 2, 1);
+  }
+  // escalar x3 + líneas de barrido CRT
+  v.drawImage(bajo, 0, 0, W * ESC, H * ESC);
+  v.fillStyle = 'rgba(0,0,0,.28)'; for (let y = ESC - 1; y < H * ESC; y += ESC) v.fillRect(0, y, W * ESC, 1);
+}
+window.TOTAL = TOTAL;
+window.dibujar = dibujar;
+document.fonts.load('8px PS2P').then(() => { dibujar(20); window.listo = true; });
+</script>
+</body></html>
