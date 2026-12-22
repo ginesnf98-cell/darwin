@@ -1,0 +1,23 @@
+# Prueba la regla del mejor agente con datos reales. No usa la API de Claude.
+name: Regla de pánico
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  evaluar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python experimentos/regla_panico.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regla-panico
+          path: resultados/

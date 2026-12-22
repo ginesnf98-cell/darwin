@@ -2,7 +2,7 @@
 Motor de cartera con capital falso ejecutado a precios REALES de mercado.
 
 Regla de oro: cada compra/venta se ejecuta al precio de cierre real del día
-(obtenido de yfinance). Sin precios inventados, sin slippage simulado.
+(obtenido de yfinance), menos un coste fijo por operación (COSTE_BPS).
 
 Posición = unidades exactas (no valor en $), para que splits y dividendos
 no distorsionen el historial.
@@ -13,10 +13,12 @@ from pathlib import Path as _P
 sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # raíz del proyecto
 
 from dataclasses import dataclass, field
-from typing import Optional
-import json
+from typing import TYPE_CHECKING, Optional
 import settings as cfg
 from agents.memoria import Memoria
+
+if TYPE_CHECKING:
+    from agents.dna import DNA
 
 
 # Multiplicador del stop-loss según el régimen de mercado (mejora G del plan)
@@ -43,6 +45,9 @@ class Portfolio:
 
     # Cash al cierre de cada día (para medir la exposición media al mercado)
     historial_cash: list[float] = field(default_factory=list)
+
+    # Comisión + deslizamiento por operación, en puntos básicos
+    coste_bps: float = cfg.COSTE_BPS
 
     # Contador de días simulados
     dias_simulados: int = 0
@@ -107,12 +112,14 @@ class Portfolio:
     # ── Ejecución ──────────────────────────────────────────────────────────────
 
     def ejecutar_dia(self, trades: list[dict], precios_cierre: dict[str, float], fecha: str,
-                     regimen: Optional[str] = None) -> list[dict]:
+                     regimen: Optional[str] = None, limites: "Optional[DNA]" = None) -> list[dict]:
         """
         Ejecuta los trades del agente al cierre del día.
         trades: [{"ticker", "accion", "pct_capital", "razon"}]
         precios_cierre: precios reales de cierre de cada activo ese día.
         regimen: "BULL" | "BEAR" | "TRANSICION" visto con datos de T-1 (ajusta los stops).
+        limites: DNA del agente. Si se pasa, el motor hace cumplir sus genes de riesgo
+                 (posición máxima acumulada, cash mínimo y nº de activos).
         Retorna: lista de ejecuciones con detalles.
         """
         total_antes = self.valor_total(precios_cierre)
@@ -141,6 +148,15 @@ class Portfolio:
                 })
                 continue
 
+            if accion == "comprar" and limites is not None:
+                pct_cap, motivo = self._ajustar_a_limites(ticker, pct_cap, precio, total_antes, limites)
+                if motivo:
+                    ejecuciones.append({
+                        "fecha": fecha, "ticker": ticker, "accion": "RECHAZADO",
+                        "motivo": motivo, "razon_agente": razon,
+                    })
+                    continue
+
             if accion == "comprar":
                 result = self._comprar(ticker, pct_cap, precio, total_antes, fecha, razon, stop_loss_pct)
             elif accion == "vender":
@@ -163,6 +179,19 @@ class Portfolio:
 
         return ejecuciones
 
+    def _ajustar_a_limites(self, ticker: str, pct_cap: float, precio: float,
+                           total: float, dna: "DNA") -> tuple[float, str]:
+        """Recorta la compra a lo que permiten los genes de riesgo del agente."""
+        if ticker not in self.posiciones and len(self.posiciones) >= dna.max_activos_simultaneos:
+            return 0.0, "limite de posiciones simultaneas"
+        actual = self.posiciones.get(ticker, {}).get("unidades", 0.0) * precio / total
+        hueco_posicion = dna.max_posicion_pct - actual
+        hueco_cash = self.cash / total - dna.cash_minimo_pct
+        permitido = min(pct_cap, hueco_posicion, hueco_cash)
+        if permitido < 0.005:
+            return 0.0, "limite de riesgo del ADN (posicion maxima o cash minimo)"
+        return permitido, ""
+
     def _comprar(self, ticker: str, pct_cap: float, precio: float,
                  total_portfolio: float, fecha: str, razon: str, stop_loss_pct: float) -> dict:
         """Compra ticker con pct_cap% del portfolio total."""
@@ -176,7 +205,8 @@ class Portfolio:
             return {"fecha": fecha, "ticker": ticker, "accion": "RECHAZADO",
                     "motivo": "cash insuficiente", "razon_agente": razon}
 
-        unidades = importe / precio
+        # El coste de operar sale del importe: con 5 pb, de 100 $ se invierten 99,95 $
+        unidades = importe * (1 - self.coste_bps / 1e4) / precio
 
         if ticker in self.posiciones:
             # Promediar con la posición existente
@@ -220,7 +250,7 @@ class Portfolio:
         unidades_a_vender = importe_a_vender / precio
         unidades_a_vender = min(unidades_a_vender, pos["unidades"])
 
-        ingreso = unidades_a_vender * precio
+        ingreso = unidades_a_vender * precio * (1 - self.coste_bps / 1e4)
         self.cash += ingreso
 
         pnl_pct = (precio - pos["precio_entrada"]) / pos["precio_entrada"]
@@ -274,9 +304,11 @@ class Portfolio:
 
         return stops_ejecutados
 
-    def exposicion_media(self) -> Optional[float]:
+    def exposicion_media(self, ultimos: Optional[int] = None) -> Optional[float]:
         """Fracción media del capital invertida (0 = siempre en cash, 1 = siempre invertido)."""
         n = min(len(self.historial_cash), len(self.historial_valores))
+        if ultimos:
+            n = min(n, ultimos)
         if n == 0:
             return None
         pares = zip(self.historial_cash[-n:], self.historial_valores[-n:])
@@ -343,6 +375,6 @@ if __name__ == "__main__":
     print(f"\nValor portfolio: ${estado['capital_total']:,.2f}")
     print(f"Retorno:         {estado['retorno_total_pct']:+.2f}%")
     print(f"Cash:            ${estado['cash']:,.0f} ({estado['cash_pct']:.1f}%)")
-    print(f"Posiciones:")
+    print("Posiciones:")
     for ticker, pos in estado["posiciones"].items():
         print(f"  {ticker}: {pos['pnl_pct']:+.2f}% P&L | {pos['pct_portfolio']:.1f}% del portfolio")

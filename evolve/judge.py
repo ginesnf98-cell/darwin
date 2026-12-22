@@ -41,9 +41,12 @@ ELIMINACION = {
 # ── API pública ───────────────────────────────────────────────────────────────
 
 def puntuar(dna: DNA, portfolio: Portfolio,
-            fecha_inicio: str, fecha_fin: str) -> dict:
+            fecha_inicio: str, fecha_fin: str, dias: int | None = None) -> dict:
     """
     Puntúa un agente en su liga.
+
+    dias: sesiones de la generación. Un superviviente arrastra el historial de toda su
+    vida; sin recortarlo se comparaba su retorno de varios trimestres con el SPY de uno.
 
     Retorna:
     {
@@ -55,6 +58,8 @@ def puntuar(dna: DNA, portfolio: Portfolio,
     }
     """
     historial = portfolio.historial_valores
+    if dias:
+        historial = historial[-(dias + 1):]      # +1: el cierre anterior es la base
     if len(historial) < 10:
         return _resultado_vacio("historial insuficiente")
 
@@ -69,7 +74,7 @@ def puntuar(dna: DNA, portfolio: Portfolio,
 
     # Coste de oportunidad del cash (mejora B del plan): estar en cash mientras
     # SPY sube penaliza; estar en cash mientras SPY cae premia.
-    exposicion = portfolio.exposicion_media()
+    exposicion = portfolio.exposicion_media(ultimos=dias)
     ajuste_cash = ajuste_coste_oportunidad(dna.perfil_riesgo, exposicion, benchmark)
     raw_score = float(np.clip(raw_score + ajuste_cash, 0.0, 1.0))
 
@@ -310,13 +315,14 @@ def clasificar_generacion(
     portfolios: list[Portfolio],
     fecha_inicio: str,
     fecha_fin: str,
+    dias: int | None = None,
 ) -> list[dict]:
     """
     Puntúa todos los agentes y devuelve resultados ordenados por liga y score.
     """
     resultados = []
     for agente, portfolio in zip(agentes, portfolios):
-        resultado = puntuar(agente, portfolio, fecha_inicio, fecha_fin)
+        resultado = puntuar(agente, portfolio, fecha_inicio, fecha_fin, dias)
         resultados.append({
             "agente":    agente,
             "portfolio": portfolio,

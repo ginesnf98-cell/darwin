@@ -36,7 +36,8 @@ def simulacion_completa() -> bool:
         return False
     try:
         d = json.loads(DB_PATH.read_text(encoding="utf-8"))
-        return d.get("fecha_actual", "") >= SIM_END
+        # La última sesión (31-dic) es anterior a SIM_END: comparar fechas no terminaba nunca
+        return bool(d.get("completa")) or d.get("fecha_actual", "") >= SIM_END
     except Exception:
         return False
 
@@ -110,6 +111,9 @@ while not simulacion_completa():
 
     if simulacion_completa():
         break
+    if DB_PATH.exists() and json.loads(DB_PATH.read_text(encoding="utf-8")).get("pausada_por_gasto"):
+        log("Tope de gasto alcanzado. Sube MAX_GASTO_USD para continuar.")
+        sys.exit(0)
 
     log(f"Pausa {PAUSA_SEG}s antes de reiniciar...")
     time.sleep(PAUSA_SEG)

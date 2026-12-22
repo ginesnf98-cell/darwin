@@ -16,7 +16,7 @@ sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # raíz del proyecto
 import json
 import time
 from pathlib import Path
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta
 import settings as cfg
 
 NEWS_CACHE = cfg.NEWS_CACHE
@@ -158,7 +158,7 @@ def _fetch_gdelt(fecha: str) -> list[dict]:
 
             time.sleep(0.5)
 
-        except Exception as e:
+        except Exception:
             # No rompemos el loop por un tema fallido
             time.sleep(0.5)
             continue

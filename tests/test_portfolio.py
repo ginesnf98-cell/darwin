@@ -4,7 +4,7 @@ from agents.portfolio import Portfolio, factor_stop
 
 
 def test_compra_y_venta_respetan_el_cash():
-    p = Portfolio(capital_inicial=1000)
+    p = Portfolio(capital_inicial=1000, coste_bps=0)
     ej = p.ejecutar_dia([{"ticker": "SPY", "accion": "comprar", "pct_capital": 0.5}],
                         {"SPY": 100.0}, "2020-01-02")
     assert ej[0]["accion"] == "COMPRADO"
@@ -19,7 +19,7 @@ def test_compra_y_venta_respetan_el_cash():
 
 
 def test_no_se_puede_gastar_mas_cash_del_que_hay():
-    p = Portfolio(capital_inicial=1000)
+    p = Portfolio(capital_inicial=1000, coste_bps=0)
     p.ejecutar_dia([{"ticker": "SPY", "accion": "comprar", "pct_capital": 0.9},
                     {"ticker": "GLD", "accion": "comprar", "pct_capital": 0.9}],
                    {"SPY": 100.0, "GLD": 50.0}, "2020-01-02")
@@ -27,7 +27,7 @@ def test_no_se_puede_gastar_mas_cash_del_que_hay():
 
 
 def test_orden_sin_precio_se_rechaza():
-    p = Portfolio(capital_inicial=1000)
+    p = Portfolio(capital_inicial=1000, coste_bps=0)
     ej = p.ejecutar_dia([{"ticker": "XYZ", "accion": "comprar", "pct_capital": 0.1}],
                         {"SPY": 100.0}, "2020-01-02")
     assert ej[0]["accion"] == "RECHAZADO"
@@ -35,7 +35,7 @@ def test_orden_sin_precio_se_rechaza():
 
 
 def _con_posicion(stop=0.10):
-    p = Portfolio(capital_inicial=1000)
+    p = Portfolio(capital_inicial=1000, coste_bps=0)
     p.ejecutar_dia([{"ticker": "SPY", "accion": "comprar", "pct_capital": 0.5,
                      "stop_loss_pct": stop}], {"SPY": 100.0}, "2020-01-02")
     return p
@@ -67,7 +67,7 @@ def test_factor_stop_desconocido_es_neutro():
 
 
 def test_exposicion_media():
-    p = Portfolio(capital_inicial=1000)
+    p = Portfolio(capital_inicial=1000, coste_bps=0)
     assert p.exposicion_media() is None
     p.ejecutar_dia([], {"SPY": 100.0}, "2020-01-02")               # 100 % cash
     p.ejecutar_dia([{"ticker": "SPY", "accion": "comprar", "pct_capital": 0.5}],

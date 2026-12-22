@@ -16,9 +16,7 @@ Tipos de entrada:
   "patron"  — patrón de mercado que el agente ha detectado
 """
 from __future__ import annotations
-from dataclasses import dataclass, field
-from datetime import datetime
-import json
+from dataclasses import dataclass
 
 MAX_ENTRADAS    = 80   # máximo total de memorias
 MAX_EN_PROMPT   = 10   # máximo a incluir en cada prompt (las más relevantes)

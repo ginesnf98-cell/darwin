@@ -1,7 +1,7 @@
 """
 Cruce de DNA entre agentes.
 
-El crossover usa claude-opus-4-7 (REFLECTION_LLM) — el más capaz — porque
+El crossover usa el modelo de REFLECTION_LLM (Opus por defecto) porque
 generar un buen system_prompt hijo es la decisión más importante del sistema.
 Un mal crossover produce una generación entera mediocre.
 
@@ -18,13 +18,13 @@ from pathlib import Path as _P
 sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # raíz del proyecto
 
 import uuid
-import anthropic
 import settings as cfg
 from evolve import sabiduria
 from agents.dna import DNA
 from agents.portfolio import Portfolio
 
-client = anthropic.Anthropic(api_key=cfg.ANTHROPIC_API_KEY)
+from agents.ciego import Ciego
+from agents.llm import llamar, texto_de
 
 
 def cruzar(
@@ -32,6 +32,7 @@ def cruzar(
     padre_b: DNA, resultado_b: dict,
     portfolio_a: "Portfolio | None" = None,
     portfolio_b: "Portfolio | None" = None,
+    ciego: Ciego | None = None,
 ) -> DNA:
     """
     Genera un agente hijo combinando los mejores genes de ambos padres.
@@ -45,12 +46,11 @@ def cruzar(
     score_a = resultado_a["score"]
     score_b = resultado_b["score"]
     peso_a  = score_a / (score_a + score_b + 1e-9)
-    peso_b  = 1.0 - peso_a
 
     # Generar el nuevo system_prompt con Opus (ahora con historial real)
     nuevo_prompt = _generar_system_prompt(
         padre_a, resultado_a, padre_b, resultado_b,
-        portfolio_a, portfolio_b,
+        portfolio_a, portfolio_b, ciego,
     )
 
     # Parámetros cuantitativos: media ponderada por score
@@ -82,7 +82,8 @@ def cruzar(
     return hijo
 
 
-def mutar(agente: DNA, resultado: dict, intensidad: float = 0.3) -> DNA:
+def mutar(agente: DNA, resultado: dict, intensidad: float = 0.3,
+          ciego: Ciego | None = None) -> DNA:
     """
     Mutación de un agente: ajusta su system_prompt para corregir debilidades
     manteniendo sus fortalezas. Usada cuando no hay suficientes padres para cruzar
@@ -93,7 +94,7 @@ def mutar(agente: DNA, resultado: dict, intensidad: float = 0.3) -> DNA:
     feedback = resultado.get("feedback", "sin feedback")
     breakdown = resultado.get("breakdown", {})
 
-    nuevo_prompt = _generar_mutacion(agente, feedback, breakdown, intensidad)
+    nuevo_prompt = _generar_mutacion(agente, feedback, breakdown, intensidad, ciego)
 
     mutado = DNA(
         id=f"{agente.id}_mut_{uuid.uuid4().hex[:4]}",
@@ -122,7 +123,9 @@ def _resumir_trades(portfolio: "Portfolio | None", max_trades: int = 8) -> str:
     """Extrae un resumen legible de los últimos trades del portfolio."""
     if portfolio is None:
         return "  (sin historial disponible)"
-    trades = portfolio.historial_trades[-max_trades:]
+    ejecutados = [t for t in portfolio.historial_trades
+                  if t.get("accion") not in ("RECHAZADO", "IGNORADO")]
+    trades = ejecutados[-max_trades:]
     if not trades:
         return "  (ningún trade ejecutado en este período — estuvo en cash)"
     lineas = []
@@ -130,8 +133,12 @@ def _resumir_trades(portfolio: "Portfolio | None", max_trades: int = 8) -> str:
         fecha  = t.get("fecha", "?")
         accion = t.get("accion", "?").upper()
         ticker = t.get("ticker", "?")
-        pct    = t.get("pct_portfolio_antes", 0)
-        lineas.append(f"  {fecha}: {accion} {ticker} ({pct:.0%} cartera)")
+        detalle = ""
+        if "pct_capital_usado" in t:
+            detalle = f" ({t['pct_capital_usado']:.0f}% cartera)"
+        elif "pnl_pct" in t:
+            detalle = f" (P&L {t['pnl_pct']:+.1f}%)"
+        lineas.append(f"  {fecha}: {accion} {ticker}{detalle}")
     return "\n".join(lineas)
 
 
@@ -141,17 +148,14 @@ def _resumir_memorias(portfolio: "Portfolio | None", max_memos: int = 5) -> str:
         return "  (sin memorias)"
     memos = sorted(
         portfolio.memoria.entradas,
-        key=lambda m: m.get("relevancia", 1),
+        key=lambda m: (m.relevancia, m.fecha),
         reverse=True,
     )[:max_memos]
     if not memos:
         return "  (ninguna memoria registrada)"
     lineas = []
     for m in memos:
-        tema  = m.get("tema", "?")
-        nota  = m.get("nota", "")[:120]
-        fecha = m.get("fecha", "?")
-        lineas.append(f"  [{fecha}] {tema}: {nota}")
+        lineas.append(f"  [{m.fecha}] {m.tema}: {m.nota[:120]}")
     return "\n".join(lineas)
 
 
@@ -160,6 +164,7 @@ def _generar_system_prompt(
     padre_b: DNA, resultado_b: dict,
     portfolio_a: "Portfolio | None" = None,
     portfolio_b: "Portfolio | None" = None,
+    ciego: Ciego | None = None,
 ) -> str:
     feedback_a  = resultado_a.get("feedback", "")
     breakdown_a = resultado_a.get("breakdown", {})
@@ -235,15 +240,17 @@ El hijo debe tener reglas explícitas que eviten la parálisis.
 Responde SOLO con el nuevo system_prompt del hijo, comenzando con "Eres..."
 Entre 300 y 500 palabras. Sé específico y accionable."""
 
-    response = client.messages.create(
+    response = llamar(
+        ciego,
         model=cfg.REFLECTION_LLM,
         max_tokens=800,
         messages=[{"role": "user", "content": prompt}],
     )
-    return response.content[0].text.strip()
+    return texto_de(response)
 
 
-def _generar_mutacion(agente: DNA, feedback: str, breakdown: dict, intensidad: float) -> str:
+def _generar_mutacion(agente: DNA, feedback: str, breakdown: dict, intensidad: float,
+                      ciego: Ciego | None = None) -> str:
     nivel = "profundamente" if intensidad > 0.6 else ("moderadamente" if intensidad > 0.3 else "ligeramente")
 
     prompt = f"""Eres un coach de inversión que ayuda a un inversor a mejorar su estrategia.
@@ -264,12 +271,13 @@ INSTRUCCIÓN: Revisa {nivel} la filosofía de inversión.
 
 Responde SOLO con el system_prompt actualizado, comenzando con "Eres..."."""
 
-    response = client.messages.create(
+    response = llamar(
+        ciego,
         model=cfg.REFLECTION_LLM,
         max_tokens=700,
         messages=[{"role": "user", "content": prompt}],
     )
-    return response.content[0].text.strip()
+    return texto_de(response)
 
 
 def _mezclar(val_a: float, val_b: float, peso_a: float) -> float:

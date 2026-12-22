@@ -21,16 +21,16 @@ load_dotenv(Path(__file__).parent / ".env", override=True)
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 # Decisiones diarias de trading: Haiku (barato, rápido, suficiente para JSON estructurado)
 BROKER_LLM        = os.getenv("BROKER_LLM",     "claude-haiku-4-5-20251001")
-# Crossover/mutación de DNA (solo en checkpoints anuales, ~80 llamadas en 10 años)
+# Crossover/mutación de DNA (solo en los checkpoints trimestrales)
 REFLECTION_LLM    = os.getenv("REFLECTION_LLM", "claude-opus-4-7")
 # Alias para compatibilidad
 DEFAULT_LLM       = os.getenv("DEFAULT_LLM",    BROKER_LLM)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent
-DATA_DIR     = PROJECT_ROOT / "data" / "cache"
+DATA_DIR     = Path(os.getenv("DARWIN_DATA", PROJECT_ROOT / "data" / "cache"))
 NEWS_CACHE   = DATA_DIR / "news"
-MEMORY_DIR   = PROJECT_ROOT / "memory"
+MEMORY_DIR   = Path(os.getenv("DARWIN_MEMORY", PROJECT_ROOT / "memory"))   # una carpeta por experimento
 
 for _d in (DATA_DIR, NEWS_CACHE, MEMORY_DIR,
            MEMORY_DIR / "agents", MEMORY_DIR / "elite", MEMORY_DIR / "generations"):
@@ -66,9 +66,24 @@ N_AGENTES          = 8           # 3 conservadores, 3 moderados, 2 agresivos
 DIAS_POR_GEN       = 63          # 1 trimestre por generación (~40 generaciones en 10 años)
 N_GENERACIONES     = 40          # 40 generaciones = 10 años de historia
 
+# ── Validez del experimento ───────────────────────────────────────────────────
+# Coste por operación (comisión + deslizamiento) en puntos básicos sobre el importe.
+COSTE_BPS          = float(os.getenv("COSTE_BPS", "5"))
+# Modo ciego: el modelo no ve tickers, fechas ni niveles de precio reales.
+MODO_CIEGO         = os.getenv("DARWIN_CIEGO", "0") == "1"
+SEMILLA_CIEGO      = int(os.getenv("DARWIN_SEMILLA", "7"))
+
+# ── Precios de la API (USD por millón de tokens: entrada, salida) ─────────────
+# https://platform.claude.com/docs/en/about-claude/pricing (consultado 2026-12-22)
+PRECIOS_USD_MTOK = {
+    "claude-haiku-4-5": (1.00, 5.00),
+    "claude-haiku-5-5": (0.10, 0.50),     # prompts de hasta 100.000 tokens
+    "claude-opus-4-7":  (5.00, 25.00),
+    "claude-opus-5-6":  (4.00, 20.00),
+}
+
 # ── Límite de gasto API ───────────────────────────────────────────────────────
-# El loop se detiene si supera este umbral. Haiku ~$0.002/agente-día.
-# Simulación completa estimada en mayo de 2026: ~$100.
+# El loop se detiene si supera este umbral (incluye cruces y mutaciones).
 MAX_GASTO_USD      = float(os.getenv("MAX_GASTO_USD", "200.0"))
 
 if __name__ == "__main__":

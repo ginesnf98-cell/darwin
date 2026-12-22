@@ -7,7 +7,7 @@ DISCIPLINA TEMPORAL (no negociable):
   get_dia(fecha) devuelve los datos de esa fecha exacta (para el motor de liquidación).
 """
 import sys
-import os
+from functools import lru_cache
 from pathlib import Path as _P
 sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # raíz del proyecto
 
@@ -25,9 +25,7 @@ _SESSION.headers.update({
 
 import yfinance as yf
 import pandas as pd
-import numpy as np
-from pathlib import Path
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 import settings as cfg
 
 DATA_DIR = cfg.DATA_DIR
@@ -100,6 +98,12 @@ def cargar(ticker: str) -> pd.DataFrame:
         raise FileNotFoundError(
             f"No hay datos para {ticker}. Ejecuta descargar_todo() primero."
         )
+    return _leer_csv(path, path.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=256)
+def _leer_csv(path: _P, _mtime: int) -> pd.DataFrame:
+    """Un CSV se lee una vez mientras no cambie en disco (se consultaba ~30 veces por agente y día)."""
     df = pd.read_csv(path, index_col=0)
     # Normalizar índice: convertir a UTC y quitar timezone para comparaciones simples
     df.index = pd.to_datetime(df.index, utc=True).tz_convert(None).normalize()
@@ -167,7 +171,7 @@ def get_rango_historico(ticker: str, hasta_fecha: str, dias: int = 252) -> pd.Da
     path = DATA_DIR / f"{_safe_name(ticker)}.csv"
     if not path.exists():
         # Descarga desde SIM_START hasta hasta_fecha (no más allá del T-1)
-        _descargar_ticker(ticker, cfg.SIM_START, hasta_fecha)
+        _descargar_ticker(ticker, cfg.SIM_START, _dia_siguiente(hasta_fecha))
 
     try:
         df = cargar(ticker)
@@ -175,12 +179,21 @@ def get_rango_historico(ticker: str, hasta_fecha: str, dias: int = 252) -> pd.Da
         return pd.DataFrame()
 
     hasta = pd.to_datetime(hasta_fecha)
+    # Un ticker bajado a demanda se quedaba congelado en la fecha de la primera consulta
+    if not df.empty and (hasta - df.index[-1]).days > 5:
+        _descargar_ticker(ticker, cfg.SIM_START, _dia_siguiente(hasta_fecha))
+        df = cargar(ticker)
     df_filtrado = df[df.index <= hasta].tail(dias).copy()
     df_filtrado["retorno"] = df_filtrado["Close"].pct_change()
     return df_filtrado
 
 
 # ── Funciones internas ────────────────────────────────────────────────────────
+
+def _dia_siguiente(fecha: str) -> str:
+    """yfinance excluye el día final, así que se pide uno más para incluir `fecha`."""
+    return (pd.to_datetime(fecha) + timedelta(days=1)).strftime("%Y-%m-%d")
+
 
 def _normalizar_fecha(fecha: str | date) -> date:
     if isinstance(fecha, str):
@@ -210,7 +223,8 @@ def _estado_mercado(fecha: date) -> dict:
             continue
         try:
             df = cargar(ticker)
-            idx = df.index.get_indexer([pd.Timestamp(fecha)], method="nearest")[0]
+            # "pad", nunca "nearest": si falta la fecha, el más cercano puede ser el futuro
+            idx = df.index.get_indexer([pd.Timestamp(fecha)], method="pad")[0]
             if idx < 0:
                 continue
             fila = df.iloc[idx]
@@ -229,7 +243,7 @@ def _estado_mercado(fecha: date) -> dict:
     # VIX
     try:
         vix_df = cargar("^VIX")
-        idx = vix_df.index.get_indexer([pd.Timestamp(fecha)], method="nearest")[0]
+        idx = vix_df.index.get_indexer([pd.Timestamp(fecha)], method="pad")[0]
         resultado["vix"] = round(float(vix_df.iloc[idx]["Close"]), 1) if idx >= 0 else None
     except Exception:
         resultado["vix"] = None
@@ -310,7 +324,6 @@ def _estado_mercado(fecha: date) -> dict:
 # ── Entry point de verificación ───────────────────────────────────────────────
 
 if __name__ == "__main__":
-    import json
 
     print("=== Descargando datos ===")
     descargar_todo()
