@@ -21,34 +21,13 @@ sys.path.insert(0, str(_P(__file__).resolve().parents[1]))  # raíz del proyecto
 import json
 import re
 from datetime import datetime
-import anthropic
 import settings as cfg
 from agents.dna import DNA
 from agents.portfolio import Portfolio
 from data.market_fetcher import get_rango_historico
 from data.news_fetcher import resumen_noticias
-
-client = anthropic.Anthropic(api_key=cfg.ANTHROPIC_API_KEY)
-
-# ── Contador de gasto real ────────────────────────────────────────────────────
-# Haiku: $0.80/MTok input, $4/MTok output (Mayo 2025)
-# Opus:  $15/MTok input, $75/MTok output
-_COSTE_INPUT  = {"claude-haiku-4-5-20251001": 0.80e-6, "claude-opus-4-7": 15e-6}
-_COSTE_OUTPUT = {"claude-haiku-4-5-20251001": 4.00e-6, "claude-opus-4-7": 75e-6}
-_gasto_acumulado_usd: float = 0.0
-
-def get_gasto_acumulado() -> float:
-    return _gasto_acumulado_usd
-
-def reset_gasto_acumulado():
-    global _gasto_acumulado_usd
-    _gasto_acumulado_usd = 0.0
-
-def _registrar_gasto(model: str, usage):
-    global _gasto_acumulado_usd
-    ci = _COSTE_INPUT.get(model,  3e-6)   # fallback: Sonnet
-    co = _COSTE_OUTPUT.get(model, 15e-6)
-    _gasto_acumulado_usd += usage.input_tokens * ci + usage.output_tokens * co
+from agents.ciego import Ciego
+from agents.llm import llamar, texto_de, get_gasto_acumulado, reset_gasto_acumulado  # noqa: F401
 
 # ── Almacén de datos ──────────────────────────────────────────────────────────
 RESEARCH_DIR  = cfg.DATA_DIR / "research"
@@ -80,7 +59,7 @@ def _log_decision(agente_id: str, agente_nombre: str, fecha: str,
         "trades": trades,
         "memorias": memorias,
         "tokens": {"input": tokens_input, "output": tokens_output},
-        "ts": datetime.utcnow().isoformat(),
+        "ts": datetime.now().isoformat(),
     }
     path.write_text(json.dumps(registro, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -133,9 +112,11 @@ def decidir(
     noticias: list[dict],
     portfolio: Portfolio,
     fecha_trading: str,
+    ciego: Ciego | None = None,
 ) -> list[dict]:
-    """Decide trades y actualiza la memoria del agente."""
     """
+    Decide trades y actualiza la memoria del agente.
+
     El agente LLM percibe el mercado y decide qué hacer.
 
     Retorna lista de trades:
@@ -153,50 +134,55 @@ def decidir(
         noticias=noticias,
         portfolio=portfolio,
         precios_t1=precios_t1,
+        ciego=ciego,
     )
 
     messages = [{"role": "user", "content": prompt_usuario}]
     investigaciones_usadas = 0
+    tokens_in = tokens_out = 0
 
-    # Loop de tool use: el agente puede investigar antes de decidir
+    # Loop de tool use: el agente puede investigar antes de decidir.
+    # Agotadas las consultas se le prohíbe la herramienta (tool_choice none) para que
+    # tenga que responder: si no, su último turno era otra petición y el día se perdía.
     while True:
-        response = client.messages.create(
+        agotado = investigaciones_usadas >= MAX_INVESTIGACIONES
+        response = llamar(
+            ciego,
             model=cfg.BROKER_LLM,
             max_tokens=MAX_TOKENS_RESPUESTA,
             system=dna.system_prompt,
             tools=TOOLS,
+            tool_choice={"type": "none"} if agotado else {"type": "auto"},
             messages=messages,
         )
-        _registrar_gasto(cfg.BROKER_LLM, response.usage)
+        tokens_in  += response.usage.input_tokens
+        tokens_out += response.usage.output_tokens
 
-        # Si el agente quiere investigar un activo
-        if response.stop_reason == "tool_use" and investigaciones_usadas < MAX_INVESTIGACIONES:
-            messages.append({"role": "assistant", "content": response.content})
+        if response.stop_reason != "tool_use" or agotado:
+            break
 
-            tool_results = []
-            for bloque in response.content:
-                if bloque.type != "tool_use":
-                    continue
-
-                ticker_query = bloque.input.get("ticker", "SPY").upper()
-                dias_query   = min(int(bloque.input.get("dias", 90)), 365)
-
-                datos_historicos = _ejecutar_investigacion(ticker_query, fecha_t1, dias_query)
+        messages.append({"role": "assistant", "content": response.content})
+        tool_results = []
+        for bloque in response.content:
+            if bloque.type != "tool_use":
+                continue
+            if investigaciones_usadas >= MAX_INVESTIGACIONES:     # varias peticiones en un turno
+                contenido = "Límite de consultas de hoy alcanzado."
+            else:
+                contenido = _investigar(bloque.input, fecha_t1, ciego)
                 investigaciones_usadas += 1
-
-                tool_results.append({
-                    "type":       "tool_result",
-                    "tool_use_id": bloque.id,
-                    "content":    datos_historicos,
-                })
-
-            messages.append({"role": "user", "content": tool_results})
-            continue
-
-        # El agente ya no quiere investigar más (o agotó el límite): extrae trades
-        break
+            tool_results.append({
+                "type":        "tool_result",
+                "tool_use_id": bloque.id,
+                "content":     contenido,
+            })
+        messages.append({"role": "user", "content": tool_results})
 
     trades, nuevas_memorias = _extraer_respuesta(response, dna)
+    if ciego is not None:
+        # Alias → ticker real. Lo que no esté en el universo se descarta.
+        trades = [{**t, "ticker": ciego.real(t["ticker"])}
+                  for t in trades if ciego.real(t["ticker"])]
 
     # Guardar lo que el agente aprendió hoy en su memoria personal
     if nuevas_memorias:
@@ -210,8 +196,8 @@ def decidir(
             fecha=fecha_trading,
             trades=trades,
             memorias=nuevas_memorias,
-            tokens_input=response.usage.input_tokens,
-            tokens_output=response.usage.output_tokens,
+            tokens_input=tokens_in,
+            tokens_output=tokens_out,
         )
     except Exception:
         pass
@@ -229,7 +215,7 @@ def _primer_dia_semana(año: int, mes: int, weekday: int) -> "datetime":
     return d + timedelta(days=dias)
 
 
-def _calendario_macro(fecha_str: str) -> str:
+def _calendario_macro(fecha_str: str, relativo: bool = False) -> str:
     """
     Eventos macro programados en los próximos 30 días.
     Basado en patrones históricos fijos — sin API externa, sin coste.
@@ -241,6 +227,10 @@ def _calendario_macro(fecha_str: str) -> str:
     - FOMC (reunión Fed): meses y semanas aproximadas históricas
     """
     from datetime import timedelta
+
+    def dia(d: datetime) -> str:
+        """Fecha del evento, o solo cuánto falta (modo ciego)."""
+        return f"en {(d - hoy).days} dias" if relativo else d.strftime("%d/%m")
 
     # Meses FOMC → semana aproximada del mes en que cae el miércoles de decisión
     FOMC_MES_SEMANA = {1: 4, 3: 2, 5: 1, 6: 3, 7: 4, 9: 2, 11: 1, 12: 2}
@@ -261,14 +251,14 @@ def _calendario_macro(fecha_str: str) -> str:
             nfp = _primer_dia_semana(año, mes, weekday=4)
             if hoy < nfp <= limite:
                 eventos.append(
-                    f"NFP ({nfp.strftime('%d/%m')}): datos empleo EEUU — muy sensible para SPY/TLT"
+                    f"NFP ({dia(nfp)}): datos empleo EEUU — muy sensible para SPY/TLT"
                 )
 
             # OPEX: tercer viernes del mes
             opex = _primer_dia_semana(año, mes, weekday=4) + timedelta(weeks=2)
             if hoy < opex <= limite:
                 eventos.append(
-                    f"OPEX ({opex.strftime('%d/%m')}): vencimiento opciones — pico de volatilidad intraday"
+                    f"OPEX ({dia(opex)}): vencimiento opciones — pico de volatilidad intraday"
                 )
 
             # Temporada de resultados: semanas 2-6 de Ene/Abr/Jul/Oct
@@ -277,11 +267,11 @@ def _calendario_macro(fecha_str: str) -> str:
                 earn_end   = earn_start + timedelta(weeks=5)
                 if hoy < earn_start <= limite:
                     eventos.append(
-                        f"EARNINGS inicio ({earn_start.strftime('%d/%m')}): season de resultados — alta dispersion sectorial"
+                        f"EARNINGS inicio ({dia(earn_start)}): season de resultados — alta dispersion sectorial"
                     )
                 elif earn_start <= hoy < earn_end and hoy < limite:
                     eventos.append(
-                        f"EARNINGS en curso (hasta {earn_end.strftime('%d/%m')}): resultados diarios mueven sectores"
+                        f"EARNINGS en curso (hasta {dia(earn_end)}): resultados diarios mueven sectores"
                     )
 
             # FOMC: aproximación histórica por mes y semana
@@ -292,7 +282,7 @@ def _calendario_macro(fecha_str: str) -> str:
                 if fomc.month == mes and hoy < fomc <= limite:
                     dias_rest = (fomc - hoy).days
                     eventos.append(
-                        f"FOMC ({fomc.strftime('%d/%m')}, ~{dias_rest}d): decision tipos Fed — impacto TLT/USD/mercado"
+                        f"FOMC ({dia(fomc)}, ~{dias_rest}d): decision tipos Fed — impacto TLT/USD/mercado"
                     )
 
         if not eventos:
@@ -327,29 +317,41 @@ def _construir_prompt(
     noticias: list[dict],
     portfolio: Portfolio,
     precios_t1: dict,
+    ciego: Ciego | None = None,
 ) -> str:
     estado = portfolio.estado(precios_t1)
+
+    def px(ticker: str, valor):
+        """Precio tal como lo ve el agente (reescalado en modo ciego)."""
+        if ciego is None or not isinstance(valor, (int, float)):
+            return valor
+        return round(ciego.precio(ticker, valor), 2)
 
     activos_str = ""
     for ticker, d in datos_dia.get("activos", {}).items():
         activos_str += (
-            f"  {ticker:10s}: cierre {d['close']:>8.2f}  "
-            f"retorno {d['retorno_diario']:+.1%}  "
-            f"vol {d['volumen']:>12,}\n"
+            f"  {ticker:10s}: cierre {px(ticker, d['close']):>8.2f}  "
+            f"retorno {d['retorno_diario']:+.1%}"
         )
+        # El volumen absoluto identifica el activo y la época
+        activos_str += "\n" if ciego else f"  vol {d['volumen']:>12,}\n"
 
     posiciones_str = ""
     if estado["posiciones"]:
         for ticker, pos in estado["posiciones"].items():
             posiciones_str += (
-                f"  {ticker}: {pos['unidades']} uds @ {pos['precio_entrada']} "
-                f"| ahora {pos['precio_actual']} | P&L {pos['pnl_pct']:+.1f}% "
-                f"| {pos['pct_portfolio']:.1f}% cartera\n"
+                f"  {ticker}: entrada {px(ticker, pos['precio_entrada'])} "
+                f"| ahora {px(ticker, pos['precio_actual'])} "
+                + (f"| P&L {pos['pnl_pct']:+.1f}% | {pos['pct_portfolio']:.1f}% cartera\n"
+                   if isinstance(pos['pnl_pct'], (int, float)) else "| sin precio ayer\n")
             )
     else:
         posiciones_str = "  (sin posiciones abiertas — todo en cash)\n"
 
-    noticias_str = resumen_noticias(noticias, max_chars=600)
+    if ciego:
+        noticias_str = "(sin noticias en este experimento)"     # los titulares delatan la fecha
+    else:
+        noticias_str = resumen_noticias(noticias, max_chars=600)
 
     memoria_str = portfolio.memoria.para_prompt()
 
@@ -378,7 +380,20 @@ def _construir_prompt(
         sector_str = "MOMENTUM SECTORIAL (5 dias vs SPY):\n" + "\n".join(lineas)
 
     # Calendario macro próximos 30 días
-    macro_str = _calendario_macro(fecha_trading)
+    macro_str = _calendario_macro(fecha_trading, relativo=ciego is not None)
+
+    if ciego:
+        universo_str = (
+            "Los activos llevan nombres en clave y sus precios empiezan en 100.\n"
+            f"Solo existen estos: {ciego.universo}. Cualquier otro simbolo no tiene datos."
+        )
+    else:
+        universo_str = (
+            f"Puedes investigar CUALQUIER activo con datos reales hasta {fecha_t1}:\n"
+            "  ETFs:     SPY, QQQ, TLT, IEF, GLD, USO, XLF, XLK, XLE, XLV, IWM\n"
+            "  Acciones: AAPL, MSFT, GOOGL, AMZN, META, NVDA, TSLA, JPM, WMT, JNJ, BRK-B\n"
+            "  Otros:    BTC-USD, ^VIX, EURUSD=X, y cualquier simbolo de Yahoo Finance"
+        )
 
     return f"""FECHA DE HOY EN LA SIMULACION: {fecha_trading}
 (Los datos que ves son del dia anterior: {fecha_t1})
@@ -411,10 +426,7 @@ Posiciones abiertas:
 === TU DECISION PARA HOY ===
 Tienes {MAX_INVESTIGACIONES} consultas disponibles con 'investigar_mercado'.
 USA LA HERRAMIENTA antes de decidir — es tu unica fuente de datos detallados sobre activos.
-Puedes investigar CUALQUIER activo con datos reales hasta {fecha_t1}:
-  ETFs:     SPY, QQQ, TLT, IEF, GLD, USO, XLF, XLK, XLE, XLV, IWM
-  Acciones: AAPL, MSFT, GOOGL, AMZN, META, NVDA, TSLA, JPM, WMT, JNJ, BRK-B
-  Otros:    BTC-USD, ^VIX, EURUSD=X, y cualquier simbolo de Yahoo Finance
+{universo_str}
 {_aviso_cash(estado)}
 Responde EXCLUSIVAMENTE con un JSON valido con esta estructura exacta:
 {{
@@ -458,7 +470,6 @@ Reglas memoria (max 3 entradas hoy):
 
 def _calcular_rsi(series, n: int = 14) -> float:
     """RSI clásico Wilder. Retorna valor 0-100."""
-    import numpy as np
     delta = series.diff().dropna()
     gain  = delta.where(delta > 0, 0.0)
     loss  = -delta.where(delta < 0, 0.0)
@@ -470,88 +481,92 @@ def _calcular_rsi(series, n: int = 14) -> float:
     return float(100 - 100 / (1 + rs))
 
 
-def _ejecutar_investigacion(ticker: str, hasta_fecha: str, dias: int) -> str:
-    """
-    Devuelve un resumen textual de los datos históricos REALES de un ticker.
-    Primero busca en caché (data/cache/research/). Si no existe, calcula y guarda.
-    """
-    cache_path = _research_cache_path(ticker, hasta_fecha, dias)
+def _investigar(entrada: dict, hasta_fecha: str, ciego: Ciego | None) -> str:
+    """Atiende una petición de la herramienta. Un argumento raro no tumba el día."""
+    pedido = str(entrada.get("ticker", "SPY")).strip().upper()
+    try:
+        dias = max(10, min(int(entrada.get("dias", 90)), 365))
+    except (TypeError, ValueError):
+        dias = 90
+    ticker = pedido if ciego is None else ciego.real(pedido)
+    if ticker is None:
+        return f"{pedido} no existe en este mercado. Disponibles: {ciego.universo}."
+    return _ejecutar_investigacion(ticker, hasta_fecha, dias, ciego)
 
-    # Caché hit: mismo ticker + misma fecha + mismo periodo → reutilizar
+
+def _ejecutar_investigacion(ticker: str, hasta_fecha: str, dias: int,
+                            ciego: Ciego | None = None) -> str:
+    """
+    Resumen textual de los datos históricos REALES de un ticker.
+    La caché (data/cache/research/) guarda métricas reales; el texto se genera
+    al vuelo, así el modo ciego y el abierto comparten caché.
+    """
+    cache_path = _research_cache_path(ticker.replace("^", "").replace("=", ""), hasta_fecha, dias)
+    m = None
     if cache_path.exists():
         try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            return cached["resumen"]
-        except Exception:
-            pass
-
-    try:
-        df = get_rango_historico(ticker, hasta_fecha, dias)
-
-        if df.empty:
-            return f"Sin datos para {ticker} hasta {hasta_fecha}."
-
-        close = df["Close"]
-        retornos = df["retorno"].dropna()
-
-        retorno_periodo = (close.iloc[-1] - close.iloc[0]) / close.iloc[0]
-        volatilidad_anual = retornos.std() * (252 ** 0.5)
-        max_val = close.max()
-        min_val = close.min()
-        precio_actual = close.iloc[-1]
-        drawdown_actual = (precio_actual - max_val) / max_val
-
-        ma20 = close.tail(20).mean() if len(close) >= 20 else close.mean()
-        ma50 = close.tail(50).mean() if len(close) >= 50 else close.mean()
-        tendencia = "ALCISTA" if precio_actual > ma20 > ma50 else (
-                    "BAJISTA" if precio_actual < ma20 < ma50 else "LATERAL")
-
-        ultimos_ret = retornos.tail(5).tolist()
-        ultimos_str = "  ".join(f"{r:+.1%}" for r in ultimos_ret)
-
-        # RSI(14) — señal de momentum clave
-        rsi_val = _calcular_rsi(close)
-        rsi_label = ("SOBRECOMPRADO>70" if rsi_val > 70
-                     else "SOBREVENDIDO<30" if rsi_val < 30
-                     else "NEUTRAL")
-
-        resumen = (
-            f"=== {ticker} | Datos hasta {hasta_fecha} | Periodo: {dias} dias ===\n"
-            f"Precio actual: {precio_actual:.2f}\n"
-            f"Retorno del periodo: {retorno_periodo:+.1%}\n"
-            f"Volatilidad anual: {volatilidad_anual:.1%}\n"
-            f"Rango [{min_val:.2f} - {max_val:.2f}]\n"
-            f"Drawdown desde maximo: {drawdown_actual:.1%}\n"
-            f"Tendencia (vs MA20/MA50): {tendencia}\n"
-            f"MA20: {ma20:.2f}  MA50: {ma50:.2f}\n"
-            f"RSI(14): {rsi_val:.1f}  [{rsi_label}]\n"
-            f"Ultimos 5 dias: {ultimos_str}\n"
-        )
-
-        # Guardar en almacén (ticker + fechas + métricas calculadas)
+            m = json.loads(cache_path.read_text(encoding="utf-8"))["metricas"]
+            m["rsi"]                       # las cachés antiguas no lo guardaban
+        except (json.JSONDecodeError, KeyError):
+            m = None
+    if m is None:
+        try:
+            df = get_rango_historico(ticker, hasta_fecha, dias)
+            if len(df) < 2:
+                return f"Sin datos para {ticker} hasta {hasta_fecha}."
+            m = _metricas_investigacion(df)
+        except Exception as e:
+            return f"Error al consultar {ticker}: {e}"
         cache_path.write_text(json.dumps({
-            "ticker":      ticker,
-            "hasta_fecha": hasta_fecha,
-            "dias":        dias,
-            "metricas": {
-                "precio_actual":     round(float(precio_actual), 4),
-                "retorno_periodo":   round(float(retorno_periodo), 4),
-                "volatilidad_anual": round(float(volatilidad_anual), 4),
-                "max":               round(float(max_val), 4),
-                "min":               round(float(min_val), 4),
-                "drawdown_actual":   round(float(drawdown_actual), 4),
-                "ma20":              round(float(ma20), 4),
-                "ma50":              round(float(ma50), 4),
-                "tendencia":         tendencia,
-                "ultimos_retornos":  [round(r, 4) for r in ultimos_ret],
-            },
-            "resumen": resumen,
-            "ts": datetime.utcnow().isoformat(),
+            "ticker": ticker, "hasta_fecha": hasta_fecha, "dias": dias,
+            "metricas": m, "ts": datetime.now().isoformat(),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+    return _formatear_investigacion(ticker, hasta_fecha, dias, m, ciego)
 
-        return resumen
-    except Exception as e:
-        return f"Error al consultar {ticker}: {e}"
+
+def _metricas_investigacion(df) -> dict:
+    close    = df["Close"]
+    retornos = df["retorno"].dropna()
+    actual   = close.iloc[-1]
+    ma20 = close.tail(20).mean()
+    ma50 = close.tail(50).mean()
+    tendencia = ("ALCISTA" if actual > ma20 > ma50 else
+                 "BAJISTA" if actual < ma20 < ma50 else "LATERAL")
+    return {
+        "precio_actual":     round(float(actual), 4),
+        "retorno_periodo":   round(float(actual / close.iloc[0] - 1), 4),
+        "volatilidad_anual": round(float(retornos.std() * 252 ** 0.5), 4),
+        "max":               round(float(close.max()), 4),
+        "min":               round(float(close.min()), 4),
+        "drawdown_actual":   round(float(actual / close.max() - 1), 4),
+        "ma20":              round(float(ma20), 4),
+        "ma50":              round(float(ma50), 4),
+        "tendencia":         tendencia,
+        "rsi":               round(_calcular_rsi(close), 1),
+        "ultimos_retornos":  [round(float(r), 4) for r in retornos.tail(5)],
+    }
+
+
+def _formatear_investigacion(ticker: str, hasta_fecha: str, dias: int, m: dict,
+                             ciego: Ciego | None) -> str:
+    def px(v: float) -> float:
+        return ciego.precio(ticker, v) if ciego else v
+
+    rsi = m["rsi"]
+    etiqueta = "SOBRECOMPRADO>70" if rsi > 70 else "SOBREVENDIDO<30" if rsi < 30 else "NEUTRAL"
+    ultimos = "  ".join(f"{r:+.1%}" for r in m["ultimos_retornos"])
+    return (
+        f"=== {ticker} | Datos hasta {hasta_fecha} | Periodo: {dias} dias ===\n"
+        f"Precio actual: {px(m['precio_actual']):.2f}\n"
+        f"Retorno del periodo: {m['retorno_periodo']:+.1%}\n"
+        f"Volatilidad anual: {m['volatilidad_anual']:.1%}\n"
+        f"Rango [{px(m['min']):.2f} - {px(m['max']):.2f}]\n"
+        f"Drawdown desde maximo: {m['drawdown_actual']:.1%}\n"
+        f"Tendencia (vs MA20/MA50): {m['tendencia']}\n"
+        f"MA20: {px(m['ma20']):.2f}  MA50: {px(m['ma50']):.2f}\n"
+        f"RSI(14): {rsi:.1f}  [{etiqueta}]\n"
+        f"Ultimos 5 dias: {ultimos}\n"
+    )
 
 
 # ── Extracción de trades ──────────────────────────────────────────────────────
@@ -562,11 +577,7 @@ def _extraer_respuesta(response, dna: DNA) -> tuple[list[dict], list[dict]]:
     Retorna (trades, memorias_nuevas).
     Maneja texto malformado con múltiples intentos de parsing.
     """
-    texto = ""
-    for bloque in response.content:
-        if hasattr(bloque, "text"):
-            texto += bloque.text
-    texto = texto.strip()
+    texto = texto_de(response)
 
     # Intento 1: JSON con el formato completo {trades, memoria}
     try:
@@ -619,9 +630,12 @@ def _validar_trades(trades: list, dna: DNA) -> list[dict]:
             continue
         ticker  = str(t.get("ticker", "")).upper()
         accion  = str(t.get("accion", "")).lower()
-        pct_cap = float(t.get("pct_capital", 0))
         razon   = str(t.get("razon", ""))
-        stop    = float(t.get("stop_loss_pct", dna.stop_loss_pct))
+        try:
+            pct_cap = float(t.get("pct_capital") or 0)
+            stop    = float(t.get("stop_loss_pct", dna.stop_loss_pct))
+        except (TypeError, ValueError):
+            continue
 
         if not ticker or accion not in ("comprar", "vender", "mantener"):
             continue

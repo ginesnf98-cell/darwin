@@ -89,7 +89,7 @@ def main():
                     print(f"  [{procesados}/{len(pendientes)}] "
                           f"Ultimo: {fecha} ({n_arts} arts) | "
                           f"ETA: {eta_min:.0f} min")
-            except Exception as e:
+            except Exception:
                 errores += 1
 
     elapsed = time.time() - t0

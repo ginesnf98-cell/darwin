@@ -1,0 +1,106 @@
+{
+  "fuente": "arch",
+  "desde": "1999-01-04",
+  "hasta": "2018-12-31",
+  "resultado": {
+    "antes (2000-2014)": {
+      "21": {
+        "dias_senal": 902,
+        "episodios": 11,
+        "media_cualquier_dia": 0.0032,
+        "media_regla": 0.0055,
+        "peor_regla": -0.3003,
+        "p_valor": 0.5249
+      },
+      "63": {
+        "dias_senal": 902,
+        "episodios": 11,
+        "media_cualquier_dia": 0.0097,
+        "media_regla": 0.0166,
+        "peor_regla": -0.328,
+        "p_valor": 0.5469
+      },
+      "126": {
+        "dias_senal": 902,
+        "episodios": 11,
+        "media_cualquier_dia": 0.0206,
+        "media_regla": 0.0413,
+        "peor_regla": -0.4554,
+        "p_valor": 0.4573
+      },
+      "252": {
+        "dias_senal": 902,
+        "episodios": 11,
+        "media_cualquier_dia": 0.042,
+        "media_regla": 0.0696,
+        "peor_regla": -0.4882,
+        "p_valor": 0.5285
+      }
+    },
+    "donde nació (2015-mar 2016)": {
+      "21": {
+        "dias_senal": 19,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0023,
+        "media_regla": 0.0481,
+        "peor_regla": -0.0137,
+        "p_valor": 0.0148
+      },
+      "63": {
+        "dias_senal": 19,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0026,
+        "media_regla": 0.1005,
+        "peor_regla": 0.0625,
+        "p_valor": 0.0038
+      },
+      "126": {
+        "dias_senal": 19,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0089,
+        "media_regla": 0.1294,
+        "peor_regla": 0.0039,
+        "p_valor": 0.0054
+      },
+      "252": {
+        "dias_senal": 19,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0514,
+        "media_regla": 0.1996,
+        "peor_regla": 0.1139,
+        "p_valor": 0.0038
+      }
+    },
+    "después (abr 2016-)": {
+      "21": {
+        "dias_senal": 2,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0072,
+        "media_regla": 0.0319,
+        "peor_regla": 0.0081,
+        "p_valor": 0.0596
+      },
+      "63": {
+        "dias_senal": 2,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0275,
+        "media_regla": 0.0421,
+        "peor_regla": 0.0413,
+        "p_valor": 0.3231
+      },
+      "126": {
+        "dias_senal": 2,
+        "episodios": 2,
+        "media_cualquier_dia": 0.0626,
+        "media_regla": 0.1001,
+        "peor_regla": 0.0816,
+        "p_valor": 0.1276
+      },
+      "252": {
+        "dias_senal": 0,
+        "episodios": 0,
+        "media_cualquier_dia": 0.1411
+      }
+    }
+  }
+}

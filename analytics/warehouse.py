@@ -22,6 +22,7 @@ from pathlib import Path
 from datetime import datetime
 import duckdb
 import settings as cfg
+from agents.llm import coste as coste_api
 
 DB_PATH = cfg.MEMORY_DIR / "warehouse.duckdb"
 
@@ -239,7 +240,7 @@ def _build_decisiones(con, verbose):
                 inp  = int(t.get("input",  0))
                 out  = int(t.get("output", 0))
                 # Coste estimado Haiku (precios Mayo 2025: $0.80/MTok in, $4/MTok out)
-                coste = inp * 0.80e-6 + out * 4e-6
+                coste = coste_api(cfg.BROKER_LLM, inp, out)
                 rows.append({
                     "fecha":        fecha,
                     "agente_id":    agente_id,
